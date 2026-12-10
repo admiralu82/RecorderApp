@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ru">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Сервер приёма записей</title>
+    <style>
+        :root {
+            --bg: #12141a;
+            --panel: #1a1d25;
+            --border: #2b2f3a;
+            --text: #e6e8ee;
+            --muted: #9aa1b2;
+            --accent: #4c8dff;
+            --danger: #ff5d5d;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font: 14px/1.5 system-ui, "Segoe UI", Roboto, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+        }
+
+        main {
+            max-width: 860px;
+            margin: 0 auto;
+            padding: 24px 16px 48px;
+        }
+
+        h1 {
+            font-size: 20px;
+            margin: 0 0 6px;
+        }
+
+        h2 {
+            font-size: 13px;
+            margin: 0 0 12px;
+            color: var(--muted);
+            text-transform: uppercase;
+            letter-spacing: .04em;
+        }
+
+        p.lead {
+            margin: 0 0 16px;
+            color: var(--muted);
+        }
+
+        .panel {
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 16px;
+            margin-bottom: 16px;
+        }
+
+        code {
+            background: #0e1015;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 13px;
+        }
+
+        ul.endpoints {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        ul.endpoints li {
+            display: flex;
+            gap: 10px;
+            align-items: baseline;
+            flex-wrap: wrap;
+        }
+
+        .method {
+            font-weight: 700;
+            font-size: 12px;
+            color: var(--accent);
+            min-width: 46px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        th,
+        td {
+            text-align: left;
+            padding: 8px 6px;
+            border-bottom: 1px solid var(--border);
+            font-size: 13px;
+        }
+
+        th {
+            color: var(--muted);
+            font-weight: 600;
+            font-size: 12px;
+            text-transform: uppercase;
+            letter-spacing: .04em;
+        }
+
+        td.size,
+        th.size {
+            text-align: right;
+            white-space: nowrap;
+        }
+
+        #error {
+            color: var(--danger);
+            min-height: 20px;
+            margin: 12px 0 0;
+        }
+
+        .empty {
+            margin: 0;
+            color: var(--muted);
+        }
+    </style>
+</head>
+
+<body>
+    <main>
+        <h1>Сервер приёма записей</h1>
+        <p class="lead">
+            Принимает видеофайлы от страницы записи и складывает их в каталог <code>record/</code>.
+            Эта страница отдаётся из каталога <code>static/</code> на путь <code>/</code>.
+        </p>
+
+        <section class="panel">
+            <h2>API</h2>
+            <ul class="endpoints">
+                <li>
+                    <span class="method">POST</span>
+                    <span><code>/api/recordings?workplace=&lt;имя&gt;&amp;recordedAt=&lt;ISO&gt;&amp;durationMs=&lt;мс&gt;&amp;fileName=&lt;имя&gt;</code>
+                        — тело запроса и есть файл (Content-Type: video/webm)</span>
+                </li>
+                <li><span class="method">GET</span><span><code>/api/recordings</code> — список сохранённых файлов</span></li>
+                <li><span class="method">GET</span><span><code>/api/health</code> — проверка доступности</span></li>
+            </ul>
+        </section>
+
+        <section class="panel">
+            <h2>Сохранённые файлы</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Файл</th>
+                        <th class="size">Размер</th>
+                        <th class="size">Изменён</th>
+                    </tr>
+                </thead>
+                <tbody id="files"></tbody>
+            </table>
+            <p class="empty" id="empty" hidden>Пока пусто.</p>
+            <p id="error"></p>
+        </section>
+    </main>
+
+    <script>
+        'use strict';
+
+        function formatSize(bytes) {
+            if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' КБ';
+            return (bytes / 1024 / 1024).toFixed(1) + ' МБ';
+        }
+
+        function formatDate(iso) {
+            const date = new Date(iso);
+            if (Number.isNaN(date.getTime())) return '—';
+            const pad = (n) => String(n).padStart(2, '0');
+            return pad(date.getDate()) + '.' + pad(date.getMonth() + 1) + '.' + date.getFullYear() +
+                ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+        }
+
+        async function loadFiles() {
+            const body = document.getElementById('files');
+            const empty = document.getElementById('empty');
+            const error = document.getElementById('error');
+            try {
+                const response = await fetch('/api/recordings', { cache: 'no-store' });
+                const data = await response.json();
+                const files = Array.isArray(data.files) ? data.files : [];
+
+                body.textContent = '';
+                empty.hidden = files.length > 0;
+                error.textContent = '';
+
+                files.forEach((file) => {
+                    const row = document.createElement('tr');
+                    const name = document.createElement('td');
+                    name.textContent = file.fileName;
+                    const size = document.createElement('td');
+                    size.className = 'size';
+                    size.textContent = formatSize(file.size || 0);
+                    const modified = document.createElement('td');
+                    modified.className = 'size';
+                    modified.textContent = formatDate(file.modifiedAt);
+                    row.append(name, size, modified);
+                    body.append(row);
+                });
+            } catch (err) {
+                error.textContent = 'Не удалось получить список файлов: ' + (err && err.message ? err.message : err);
+            }
+        }
+
+        void loadFiles();
+    </script>
+</body>
+
+</html>

@@ -1,0 +1,7 @@
+node_modules
+record
+.git
+.gitignore
+*.log
+Dockerfile
+docker-compose.yml

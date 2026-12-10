@@ -1,0 +1,6 @@
+# приватный ключ и сертификат для https://record.local
+record/
+
+# служебные файлы
+node_modules/
+*.log

@@ -1,0 +1,15 @@
+{
+  "name": "record-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Приём файлов записи с камеры: статика приложения на /, API /api/recordings, файлы складываются в каталог record/",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "icons": "node tools/make-icons.js",
+    "cert": "node tools/make-cert.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

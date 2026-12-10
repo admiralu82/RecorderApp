@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="ru">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Запись с камеры</title>
+    <meta name="theme-color" content="#12141a">
+    <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+    <link rel="apple-touch-icon" href="icons/icon-192.png">
+    <style>
+        :root {
+            --bg: #12141a;
+            --panel: #1a1d25;
+            --border: #2b2f3a;
+            --text: #e6e8ee;
+            --muted: #9aa1b2;
+            --accent: #4c8dff;
+            --danger: #ff5d5d;
+            --ok: #3fbf6f;
+            --warn: #d8a12a;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font: 14px/1.5 system-ui, "Segoe UI", Roboto, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+        }
+
+        main {
+            max-width: 920px;
+            margin: 0 auto;
+            padding: 24px 16px 48px;
+        }
+
+        h1 {
+            font-size: 20px;
+            margin: 0 0 16px;
+        }
+
+        h2 {
+            font-size: 15px;
+            margin: 0 0 12px;
+            color: var(--muted);
+            text-transform: uppercase;
+            letter-spacing: .04em;
+        }
+
+        .panel {
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 16px;
+            margin-bottom: 16px;
+        }
+
+        .controls {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+            margin-bottom: 12px;
+        }
+
+        label {
+            display: block;
+            font-size: 12px;
+            text-transform: uppercase;
+            letter-spacing: .04em;
+            color: var(--muted);
+            margin-bottom: 4px;
+        }
+
+        input,
+        select,
+        button {
+            font: inherit;
+            color: inherit;
+        }
+
+        input,
+        select {
+            width: 100%;
+            padding: 8px 10px;
+            background: #0e1015;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+        }
+
+        input:disabled,
+        select:disabled {
+            opacity: .55;
+        }
+
+        .folder-row {
+            display: flex;
+            align-items: flex-end;
+            gap: 12px;
+            margin-bottom: 14px;
+        }
+
+        .folder-row>div {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .folder-name {
+            padding: 8px 10px;
+            border: 1px dashed var(--border);
+            border-radius: 8px;
+            color: var(--muted);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .folder-name.is-set {
+            border-style: solid;
+            color: var(--text);
+        }
+
+        .stage {
+            position: relative;
+            background: #000;
+            border-radius: 10px;
+            overflow: hidden;
+            aspect-ratio: 16 / 9;
+            margin-bottom: 14px;
+        }
+
+        video {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            display: block;
+        }
+
+        .actions {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+
+        button {
+            padding: 10px 18px;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            background: #232732;
+            cursor: pointer;
+        }
+
+        button:hover:not(:disabled) {
+            border-color: #3d4453;
+        }
+
+        button:disabled {
+            opacity: .45;
+            cursor: not-allowed;
+        }
+
+        #startBtn {
+            background: var(--accent);
+            border-color: var(--accent);
+            color: #fff;
+            font-weight: 600;
+        }
+
+        #stopBtn {
+            background: var(--danger);
+            border-color: var(--danger);
+            color: #fff;
+            font-weight: 600;
+        }
+
+        .rec-flag {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 6px 14px;
+            border: 2px solid var(--danger);
+            border-radius: 10px;
+            background: rgba(255, 93, 93, .12);
+            font-size: 24px;
+            font-weight: 800;
+            letter-spacing: .08em;
+            color: #ff6b6b;
+            text-transform: uppercase;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .rec-flag[hidden] {
+            display: none;
+        }
+
+        .rec-dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background: #ff4d4d;
+            animation: pulse 1.2s infinite;
+        }
+
+        .rec-flag .rec-time,
+        .rec-flag .rec-size {
+            font-size: 16px;
+            letter-spacing: 0;
+            font-weight: 600;
+            color: #ffd6d6;
+        }
+
+        @keyframes pulse {
+            50% {
+                opacity: .2;
+            }
+        }
+
+        #status {
+            margin: 14px 0 0;
+            min-height: 21px;
+            color: var(--muted);
+            white-space: pre-wrap;
+        }
+
+        #status[data-kind="error"] {
+            color: var(--danger);
+        }
+
+        #status[data-kind="ok"] {
+            color: var(--ok);
+        }
+
+        #status[data-kind="warn"] {
+            color: var(--warn);
+        }
+
+        .records {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .record {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 10px 12px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: #14171d;
+        }
+
+        .record-main {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .record-name {
+            font-weight: 600;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .record-meta {
+            font-size: 12px;
+            color: var(--muted);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .record button {
+            padding: 6px 12px;
+            font-size: 13px;
+            flex: 0 0 auto;
+        }
+
+        .record button.danger {
+            border-color: #4a2b2b;
+            color: #ff9b9b;
+            background: #241a1a;
+        }
+
+        .record button.danger:hover:not(:disabled) {
+            border-color: #7d3b3b;
+        }
+
+        .chip {
+            padding: 3px 9px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 600;
+            white-space: nowrap;
+            flex: 0 0 auto;
+        }
+
+        .chip--saved {
+            background: #2b2f3a;
+            color: #c8cdd6;
+        }
+
+        .chip--sending {
+            background: #3a3320;
+            color: var(--warn);
+        }
+
+        .chip--sent {
+            background: #1d3326;
+            color: var(--ok);
+        }
+
+        .chip--error {
+            background: #3a2222;
+            color: var(--danger);
+        }
+
+        .empty {
+            margin: 0;
+            color: var(--muted);
+        }
+
+        .hint {
+            margin-top: 20px;
+            font-size: 12px;
+            color: var(--muted);
+        }
+
+        .hint code {
+            background: #0e1015;
+            padding: 2px 6px;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+
+<body>
+    <main>
+        <h1>Запись с камеры и микрофона</h1>
+
+        <section class="panel">
+            <div class="controls">
+                <div>
+                    <label for="workplaceInput">Рабочее место (до 50 символов)</label>
+                    <input id="workplaceInput" maxlength="50" spellcheck="false" placeholder="например, касса-01">
+                </div>
+                <div>
+                    <label for="serverInput">Сервер приёма файлов</label>
+                    <input id="serverInput" type="text" spellcheck="false" placeholder="http://record.local">
+                </div>
+                <div>
+                    <label for="camSel">Камера</label>
+                    <select id="camSel"></select>
+                </div>
+                <div>
+                    <label for="micSel">Микрофон</label>
+                    <select id="micSel"></select>
+                </div>
+                <div>
+                    <label for="codecSel">Кодек</label>
+                    <select id="codecSel">
+                        <option value="vp8">VP8 — максимальная совместимость</option>
+                        <option value="vp9">VP9 — меньше размер файла</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="resSel">Разрешение</label>
+                    <select id="resSel">
+                        <option value="640x480">640×480</option>
+                        <option value="1280x720" selected>1280×720</option>
+                        <option value="1920x1080">1920×1080</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="folder-row">
+                <div>
+                    <label>Папка для записей</label>
+                    <div class="folder-name" id="folderName">не выбрана</div>
+                </div>
+                <button id="folderBtn" type="button">Выбрать папку…</button>
+            </div>
+
+            <div class="stage">
+                <video id="preview" autoplay playsinline muted></video>
+            </div>
+
+            <div class="actions">
+                <button id="startBtn" disabled>Начать запись</button>
+                <button id="stopBtn" disabled>Остановить</button>
+                <div class="rec-flag" id="recFlag" hidden>
+                    <span class="rec-dot"></span>
+                    <span>ИДЕТ ЗАПИСЬ</span>
+                    <span class="rec-time" id="timer">00:00</span>
+                    <span class="rec-size" id="size">0 КБ</span>
+                </div>
+            </div>
+
+            <p id="status">Запрашиваю доступ к устройствам…</p>
+        </section>
+
+        <section class="panel">
+            <h2>Записи</h2>
+            <ul class="records" id="records"></ul>
+            <p class="empty" id="recordsEmpty">Пока нет записей.</p>
+        </section>
+
+        <p class="hint">
+            Открывайте страницу по <code>http://localhost</code> или <code>https://</code> — иначе Chrome не даст доступ
+            к камере и к папке.<br>
+            Например: <code>python -m http.server 8080</code> в папке с этим файлом, затем
+            <code>http://localhost:8080/recorder.html</code>.<br>
+            Файлы пишутся напрямую в выбранную папку (File System Access API). После остановки запись автоматически
+            отправляется на сервер приёма.
+        </p>
+    </main>
+
+    <script src="recorder.js"></script>
+</body>
+
+</html>

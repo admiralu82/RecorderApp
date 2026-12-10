@@ -1,0 +1,10 @@
+services:
+  record-server:
+    build: .
+    image: record-server:latest
+    container_name: record-server
+    ports:
+      - "1180:80"
+    volumes:
+      - ./record:/app/record
+    restart: unless-stopped
