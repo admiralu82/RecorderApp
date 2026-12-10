@@ -9,13 +9,25 @@ COPY static ./static
 RUN CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/recorder.exe . \
  && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/recorder .
 
-FROM alpine:3.20
+FROM node:20-alpine
 
 WORKDIR /app
 
+ENV NODE_ENV=production \
+    PORT=80 \
+    RECORD_DIR=/app/record
+
+COPY package.json ./
+RUN npm install --omit=dev && npm cache clean --force
+
+COPY index.js ./
+COPY static ./static
 COPY --from=build /out/recorder.exe ./static/recorder.exe
 COPY --from=build /out/recorder ./static/recorder
 
-EXPOSE 8080
+RUN mkdir -p /app/record
 
-ENTRYPOINT ["/app/static/recorder"]
+EXPOSE 80
+VOLUME ["/app/record"]
+
+CMD ["node", "index.js"]
