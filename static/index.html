@@ -333,6 +333,31 @@
             color: var(--muted);
         }
 
+        .downloads {
+            margin-top: 24px;
+            padding-top: 16px;
+            border-top: 1px solid var(--border);
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 12px;
+            font-size: 13px;
+            color: var(--muted);
+        }
+
+        .downloads a {
+            padding: 8px 14px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: #232732;
+            color: var(--text);
+            text-decoration: none;
+        }
+
+        .downloads a:hover {
+            border-color: #3d4453;
+        }
+
         .hint code {
             background: #0e1015;
             padding: 2px 6px;
@@ -420,6 +445,12 @@
             Файлы пишутся напрямую в выбранную папку (File System Access API). После остановки запись автоматически
             отправляется на сервер приёма.
         </p>
+
+        <div class="downloads">
+            <span>Скачать приложение:</span>
+            <a href="/recorder.exe" download>Windows (recorder.exe)</a>
+            <a href="/recorder" download>Linux (recorder)</a>
+        </div>
     </main>
 
     <script src="recorder.js"></script>

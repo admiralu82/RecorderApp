@@ -4,3 +4,4 @@ record/
 # служебные файлы
 node_modules/
 *.log
+*.exe
