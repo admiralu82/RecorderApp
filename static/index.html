@@ -59,9 +59,16 @@
             margin-bottom: 16px;
         }
 
-        .controls {
+        .controls2 {
             display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+            margin-bottom: 12px;
+        }
+
+        .controls3 {
+            display: grid;
+            grid-template-columns: 2fr 1fr 1fr;
             gap: 12px;
             margin-bottom: 12px;
         }
@@ -94,6 +101,101 @@
         input:disabled,
         select:disabled {
             opacity: .55;
+        }
+
+        .toggles {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 14px;
+        }
+
+        .toggle {
+            display: inline-flex;
+            align-items: center;
+            gap: 9px;
+            margin: 0;
+            padding: 5px 9px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: #0e1015;
+            color: var(--text);
+            font-size: 14px;
+            font-weight: 500;
+            letter-spacing: 0;
+            text-transform: none;
+            cursor: pointer;
+            user-select: none;
+            transition: border-color .15s, background .15s, box-shadow .15s, color .15s;
+        }
+
+        .toggle:hover:not(.is-locked):not(.is-synced) {
+            border-color: #3d4453;
+        }
+
+        .toggle input[type="checkbox"] {
+            width: 16px;
+            height: 16px;
+            margin: 0;
+            padding: 0;
+            accent-color: var(--accent);
+            cursor: pointer;
+            flex: 0 0 auto;
+        }
+
+        .toggle.is-locked {
+            opacity: .55;
+            cursor: not-allowed;
+        }
+
+        .toggle.is-locked input[type="checkbox"] {
+            cursor: not-allowed;
+        }
+
+        .toggle-state {
+            font-size: 12px;
+            color: var(--muted);
+        }
+
+        .toggle-state[data-kind="ok"] {
+            color: var(--ok);
+        }
+
+        .toggle-state[data-kind="error"] {
+            color: var(--danger);
+        }
+
+        /* Выделение checkbox после успешной синхронизации времени с сервером */
+        .toggle.is-synced {
+            border-color: var(--ok);
+            background: rgba(63, 191, 111, .12);
+            box-shadow: 0 0 0 1px rgba(63, 191, 111, .35);
+            color: #c9f5d8;
+        }
+
+        .toggle.is-synced input[type="checkbox"] {
+            accent-color: var(--ok);
+        }
+
+        .time-overlay {
+            position: absolute;
+            top: 12px;
+            left: 12px;
+            padding: 4px 9px;
+            border-radius: 6px;
+            background: rgba(0, 0, 0, .55);
+            color: #fff;
+            font-size: 14px;
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+            letter-spacing: .02em;
+            white-space: nowrap;
+            pointer-events: none;
+        }
+
+        .time-overlay[hidden] {
+            display: none;
         }
 
         .folder-row {
@@ -363,23 +465,31 @@
             padding: 2px 6px;
             border-radius: 4px;
         }
+
+        .divider1 {
+            border: none;
+            border-top: 1px dashed #5f5e5e;
+        }
     </style>
 </head>
 
 <body>
     <main>
-        <h1>Запись с камеры и микрофона</h1>
+        <!-- <h1>Запись с камеры и микрофона</h1> -->
 
         <section class="panel">
-            <div class="controls">
+            <div class="controls2">
                 <div>
-                    <label for="workplaceInput">Рабочее место (до 50 символов)</label>
-                    <input id="workplaceInput" maxlength="50" spellcheck="false" placeholder="например, касса-01">
+                    <label for="workplaceInput">Рабочее место</label>
+                    <input id="workplaceInput" maxlength="50" spellcheck="false" placeholder="например, Кабинет 101">
                 </div>
                 <div>
                     <label for="serverInput">Сервер приёма файлов</label>
                     <input id="serverInput" type="text" spellcheck="false" placeholder="http://record.local">
                 </div>
+            </div>
+            <hr class="divider1">
+            <div class="controls2">
                 <div>
                     <label for="camSel">Камера</label>
                     <select id="camSel"></select>
@@ -388,11 +498,14 @@
                     <label for="micSel">Микрофон</label>
                     <select id="micSel"></select>
                 </div>
+            </div>
+            <div class="controls3">
                 <div>
                     <label for="codecSel">Кодек</label>
                     <select id="codecSel">
                         <option value="vp8">VP8 — максимальная совместимость</option>
                         <option value="vp9">VP9 — меньше размер файла</option>
+                        <option value="av1">AV1 — самый маленький файл (сильнее грузит CPU)</option>
                     </select>
                 </div>
                 <div>
@@ -403,6 +516,28 @@
                         <option value="1920x1080">1920×1080</option>
                     </select>
                 </div>
+                <div>
+                    <label for="fpsSel">Кадров в секунду (FPS)</label>
+                    <select id="fpsSel">
+                        <option value="5">5</option>
+                        <option value="10" selected>10</option>
+                        <option value="15">15</option>
+                        <option value="30">30</option>
+                    </select>
+                </div>
+            </div>
+            <hr class="divider1">
+
+            <div class="toggles">
+                <label class="toggle" for="dateCheck">
+                    <input type="checkbox" id="dateCheck">
+                    <span>Добавить дату</span>
+                </label>
+                <label class="toggle" id="serverTimeLabel" for="serverTimeCheck">
+                    <input type="checkbox" id="serverTimeCheck">
+                    <span>Время сервера</span>
+                    <span class="toggle-state" id="serverTimeState"></span>
+                </label>
             </div>
 
             <div class="folder-row">
@@ -413,8 +548,9 @@
                 <button id="folderBtn" type="button">Выбрать папку…</button>
             </div>
 
-            <div class="stage">
+            <div class="stage" id="stage">
                 <video id="preview" autoplay playsinline muted></video>
+                <div class="time-overlay" id="timeOverlay" hidden></div>
             </div>
 
             <div class="actions">

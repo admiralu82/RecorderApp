@@ -8,6 +8,13 @@ const camSel = document.getElementById('camSel');
 const micSel = document.getElementById('micSel');
 const codecSel = document.getElementById('codecSel');
 const resSel = document.getElementById('resSel');
+const fpsSel = document.getElementById('fpsSel');
+const dateCheck = document.getElementById('dateCheck');
+const serverTimeCheck = document.getElementById('serverTimeCheck');
+const serverTimeLabel = document.getElementById('serverTimeLabel');
+const serverTimeState = document.getElementById('serverTimeState');
+const timeOverlay = document.getElementById('timeOverlay');
+const stageEl = document.getElementById('stage');
 const folderNameEl = document.getElementById('folderName');
 const folderBtn = document.getElementById('folderBtn');
 const preview = document.getElementById('preview');
@@ -29,19 +36,36 @@ const STORE_RECORDS = 'recordings';
 
 const LS_WORKPLACE = 'recorder.workplace';
 const LS_SERVER_URL = 'recorder.serverUrl';
+const LS_ADD_DATE = 'recorder.addDate';
+const LS_SERVER_TIME = 'recorder.serverTime';
+const LS_FPS = 'recorder.fps';
+const LS_RESOLUTION = 'recorder.resolution';
+const LS_CODEC = 'recorder.codec';
 const DEFAULT_SERVER_URL = window.location.origin;
 const WORKPLACE_MAX = 50;
 
 const API_PATH = '/api/recordings';
+const TIME_API_PATH = '/api/time';
 const UPLOAD_TIMEOUT_MS = 300_000;
+const SERVER_TIME_TIMEOUT_MS = 8_000;
 
-const VIDEO_BITRATE = 2_000_000;
+const DEFAULT_FPS = 5;
+
+const VIDEO_BITRATE = 3_000_000;
 const AUDIO_BITRATE = 128_000;
 const TIMESLICE_MS = 1000;
 
+// Порядок в списке — приоритет: первый поддерживаемый вариант и используется.
+// Для AV1 нет «пустого» фолбэка video/webm, чтобы браузер не подсунул VP8
+// вместо выбранного кодека: если AV1 не поддержан, опция просто отключается.
 const CODEC_CANDIDATES = {
     vp8: ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp8', 'video/webm'],
     vp9: ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp9', 'video/webm'],
+    av1: [
+        'video/webm;codecs=av01.0.05M.08,opus',
+        'video/webm;codecs=av1,opus',
+        'video/webm;codecs=av1',
+    ],
 };
 
 const STATUS_LABELS = {
@@ -74,6 +98,11 @@ const state = {
     startedAt: 0,
     timerId: null,
     stopping: false,
+    serverTimeOffsetMs: null,
+    serverSyncPending: false,
+    serverSyncToken: 0,
+    serverSyncErrorTimer: null,
+    canvasCapture: null,
 };
 
 /* ------------------------------ Utils ------------------------------ */
@@ -121,6 +150,21 @@ function formatDateTime(iso) {
         `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+function formatOverlayTimestamp(date) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()} ` +
+        `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+// Время для надписи на видео: время компьютера плюс разница с сервером
+// (если включён checkbox «Время сервера» и синхронизация прошла успешно).
+function currentDisplayDate() {
+    const offset = serverTimeCheck.checked && Number.isFinite(state.serverTimeOffsetMs)
+        ? state.serverTimeOffsetMs
+        : 0;
+    return new Date(Date.now() + offset);
+}
+
 function timestampSuffix(date) {
     const pad = (n) => String(n).padStart(2, '0');
     return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}` +
@@ -146,19 +190,46 @@ function makeFileName() {
 }
 
 function resolveMime(codec, hasAudio) {
+    const candidates = CODEC_CANDIDATES[codec];
+    if (!candidates) return null;
     const list = hasAudio
-        ? CODEC_CANDIDATES[codec]
-        : CODEC_CANDIDATES[codec].map((type) => type.replace(',opus', ''));
+        ? candidates
+        : candidates.map((type) => type.replace(',opus', ''));
     return list.find((type) => MediaRecorder.isTypeSupported(type)) || null;
 }
 
-function resolutionConstraints() {
+// Расширение файла определяем по контейнеру, а не жёстко: кодек может
+// писаться и в WebM, и в MP4 (если браузер отдаст такой вариант).
+function extensionForMime(mimeType) {
+    const base = String(mimeType || '').toLowerCase();
+    if (base.startsWith('video/mp4')) return '.mp4';
+    if (base.startsWith('video/x-matroska')) return '.mkv';
+    return '.webm';
+}
+
+function selectedFps() {
+    const value = Number(fpsSel.value);
+    return Number.isFinite(value) && value > 0 ? value : DEFAULT_FPS;
+}
+
+function selectedResolution() {
     const [w, h] = resSel.value.split('x').map(Number);
+    // Чётные размеры нужны кодекам VP8/VP9/AV1.
+    return { width: w & ~1, height: h & ~1 };
+}
+
+function resolutionConstraints() {
+    const { width, height } = selectedResolution();
     return {
-        width: { ideal: w },
-        height: { ideal: h },
-        frameRate: { ideal: 30 },
+        width: { ideal: width },
+        height: { ideal: height },
+        frameRate: { ideal: selectedFps() },
     };
+}
+
+function updateStageAspect() {
+    const { width, height } = selectedResolution();
+    stageEl.style.aspectRatio = `${width} / ${height}`;
 }
 
 /* ---------------------------- IndexedDB ---------------------------- */
@@ -357,10 +428,19 @@ async function startPreview() {
             return;
         }
         state.previewStream = stream;
-        stream.getVideoTracks()[0].addEventListener('ended', onCameraLost);
+        const track = stream.getVideoTracks()[0];
+        track.addEventListener('ended', onCameraLost);
         preview.srcObject = stream;
         preview.play().catch(() => { });
         startBtn.disabled = Boolean(state.recorder);
+
+        const settings = track.getSettings();
+        const target = selectedResolution();
+        if (settings.width && settings.height &&
+            (settings.width !== target.width || settings.height !== target.height)) {
+            setStatus(`Камера отдаёт ${settings.width}×${settings.height}. ` +
+                `Запись будет масштабирована до ${target.width}×${target.height}.`, 'warn');
+        }
     } catch (err) {
         if (token !== state.previewToken) return;
         startBtn.disabled = true;
@@ -464,8 +544,12 @@ function setControlsLocked(locked) {
     micSel.disabled = locked;
     codecSel.disabled = locked;
     resSel.disabled = locked;
+    fpsSel.disabled = locked;
     folderBtn.disabled = locked;
     workplaceInput.disabled = locked;
+    dateCheck.disabled = locked;
+    serverTimeCheck.disabled = locked;
+    serverTimeLabel.classList.toggle('is-locked', locked);
 }
 
 function tickTimer() {
@@ -474,6 +558,116 @@ function tickTimer() {
 
 function updateSize() {
     sizeEl.textContent = formatSize(state.bytes);
+}
+
+/* ----------------- Canvas capture / date overlay -------------------- */
+
+function fillRoundedRect(ctx, x, y, width, height, radius) {
+    const r = Math.min(radius, width / 2, height / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + width, y, x + width, y + height, r);
+    ctx.arcTo(x + width, y + height, x, y + height, r);
+    ctx.arcTo(x, y + height, x, y, r);
+    ctx.arcTo(x, y, x + width, y, r);
+    ctx.closePath();
+}
+
+function drawCanvasFrame(capture) {
+    if (preview.readyState < 2 || !preview.videoWidth) return;
+    const { ctx, canvas } = capture;
+    const width = canvas.width;
+    const height = canvas.height;
+
+    // Вписываем кадр камеры в выбранное разрешение с сохранением пропорций.
+    // Если камера не умеет выбранный режим, получаем нужный размер файла,
+    // а не исходный размер её потока.
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, width, height);
+
+    const scale = Math.min(width / preview.videoWidth, height / preview.videoHeight);
+    const frameWidth = Math.max(1, Math.round(preview.videoWidth * scale));
+    const frameHeight = Math.max(1, Math.round(preview.videoHeight * scale));
+    const offsetX = Math.round((width - frameWidth) / 2);
+    const offsetY = Math.round((height - frameHeight) / 2);
+    ctx.drawImage(preview, offsetX, offsetY, frameWidth, frameHeight);
+
+    if (!capture.drawDate) return;
+
+    const label = formatOverlayTimestamp(currentDisplayDate());
+    const fontSize = Math.max(14, Math.round(height * 0.02));
+    const pad = Math.round(fontSize * 0.33);
+    const margin = pad;
+    const boxHeight = Math.ceil(fontSize + pad * 2);
+
+    ctx.font = `600 ${fontSize}px system-ui, "Segoe UI", Roboto, sans-serif`;
+    ctx.textBaseline = 'top';
+    const textWidth = ctx.measureText(label).width;
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    fillRoundedRect(ctx, margin, margin, Math.ceil(textWidth + pad * 2), boxHeight,
+        Math.round(fontSize * 0.3));
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(label, margin + pad, margin + pad + 1);
+}
+
+function startCanvasCapture(videoTrack, { drawDate, width, height }) {
+    const fps = selectedFps();
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('браузер не дал 2D-контекст для записи через canvas');
+
+    let stream = canvas.captureStream(0);
+    let track = stream.getVideoTracks()[0];
+    let canRequestFrame = typeof track?.requestFrame === 'function';
+    if (!canRequestFrame) {
+        // Без requestFrame поток с fps=0 не отдаст ни одного кадра.
+        stream.getTracks().forEach((item) => item.stop());
+        stream = canvas.captureStream(fps);
+        track = stream.getVideoTracks()[0];
+    }
+
+    const capture = {
+        canvas,
+        ctx,
+        stream,
+        track,
+        canRequestFrame,
+        drawDate: Boolean(drawDate),
+        active: true,
+        timerId: null,
+    };
+    const draw = () => {
+        if (!capture.active) return;
+        drawCanvasFrame(capture);
+        if (capture.canRequestFrame) capture.track.requestFrame();
+    };
+
+    draw();
+    capture.timerId = setInterval(draw, Math.round(1000 / fps));
+    return capture;
+}
+
+function stopCanvasCapture() {
+    const capture = state.canvasCapture;
+    if (!capture) return;
+    state.canvasCapture = null;
+    capture.active = false;
+    clearInterval(capture.timerId);
+    capture.stream.getTracks().forEach((track) => track.stop());
+}
+
+function updateTimeOverlay() {
+    if (!dateCheck.checked) {
+        timeOverlay.hidden = true;
+        return;
+    }
+    timeOverlay.hidden = false;
+    timeOverlay.textContent = formatOverlayTimestamp(currentDisplayDate());
 }
 
 function onData(chunk) {
@@ -492,9 +686,9 @@ function onData(chunk) {
         });
 }
 
-async function uniqueFileName(dirHandle, base) {
+async function uniqueFileName(dirHandle, base, ext) {
     for (let index = 1; index <= 99; index += 1) {
-        const name = index === 1 ? `${base}.webm` : `${base}-${index}.webm`;
+        const name = index === 1 ? `${base}${ext}` : `${base}-${index}${ext}`;
         try {
             await dirHandle.getFileHandle(name);
         } catch (err) {
@@ -559,7 +753,16 @@ async function startRecording() {
     if (!mimeType) {
         releaseMic();
         startBtn.disabled = false;
-        setStatus('Браузер не поддерживает WebM/' + codecSel.value.toUpperCase() + '.', 'error');
+        setStatus('Браузер не поддерживает кодек ' + codecSel.value.toUpperCase() +
+            ' — выберите другой кодек.', 'error');
+        return;
+    }
+
+    if (dateCheck.checked && serverTimeCheck.checked &&
+        (state.serverSyncPending || !Number.isFinite(state.serverTimeOffsetMs))) {
+        releaseMic();
+        startBtn.disabled = false;
+        setStatus('Время сервера ещё не синхронизировано. Включите «Время сервера» заново и дождитесь синхронизации.', 'warn');
         return;
     }
 
@@ -571,7 +774,7 @@ async function startRecording() {
 
     let fileName;
     try {
-        fileName = await uniqueFileName(state.dirHandle, makeFileName());
+        fileName = await uniqueFileName(state.dirHandle, makeFileName(), extensionForMime(mimeType));
         state.fileHandle = await state.dirHandle.getFileHandle(fileName, { create: true });
         state.writable = await state.fileHandle.createWritable();
     } catch (err) {
@@ -581,18 +784,53 @@ async function startRecording() {
         return;
     }
 
+    // Если нужна дата или камера не умеет выбранное разрешение — пишем
+    // canvas с нужным размером кадра и (при необходимости) надписью.
+    // Звук берём отдельной дорожкой. Так файл всегда получает выбранное
+    // разрешение, даже если камера отдаёт своё исходное.
+    const target = selectedResolution();
+    const settings = videoTrack.getSettings ? videoTrack.getSettings() : {};
+    const actual = {
+        width: preview.videoWidth || settings.width || target.width,
+        height: preview.videoHeight || settings.height || target.height,
+    };
+    const needsScaling = actual.width !== target.width || actual.height !== target.height ||
+        (settings.width && settings.width !== target.width) ||
+        (settings.height && settings.height !== target.height);
+
+    let recordVideoTrack = videoTrack;
+    stopCanvasCapture();
+    if (dateCheck.checked || needsScaling) {
+        try {
+            state.canvasCapture = startCanvasCapture(videoTrack, {
+                drawDate: dateCheck.checked,
+                width: target.width,
+                height: target.height,
+            });
+            recordVideoTrack = state.canvasCapture.track;
+        } catch (err) {
+            await abortWritable();
+            releaseMic();
+            startBtn.disabled = false;
+            setStatus('Не удалось подготовить кадр записи: ' + describeError(err), 'error');
+            return;
+        }
+    }
+
     let recorder;
     try {
-        recorder = new MediaRecorder(new MediaStream([videoTrack, ...audioTracks]), {
+        recorder = new MediaRecorder(new MediaStream([recordVideoTrack, ...audioTracks]), {
             mimeType,
             videoBitsPerSecond: VIDEO_BITRATE,
             audioBitsPerSecond: audioTracks.length ? AUDIO_BITRATE : undefined,
         });
     } catch (err) {
+        stopCanvasCapture();
         await abortWritable();
         releaseMic();
         startBtn.disabled = false;
-        setStatus('Не удалось создать рекордер: ' + describeError(err), 'error');
+        setStatus('Не удалось создать рекордер (' + codecSel.value.toUpperCase() +
+            ', возможно кодек не поддерживается): ' + describeError(err), 'error');
         return;
     }
 
@@ -601,8 +839,11 @@ async function startRecording() {
         setStatus('Ошибка записи: ' + describeError(event.error || event), 'error');
         stopRecording();
     };
+    // recorder.mimeType — фактический тип, который выбрал браузер
+    // (может отличаться регистром/профилем от запрошенного).
+    const actualMime = recorder.mimeType || mimeType;
     recorder.onstop = () => {
-        void finalizeRecording({ fileName, startedAtWall, mimeType });
+        void finalizeRecording({ fileName, startedAtWall, mimeType: actualMime });
     };
 
     state.recorder = recorder;
@@ -615,8 +856,22 @@ async function startRecording() {
     setControlsLocked(true);
     state.timerId = setInterval(tickTimer, 200);
 
-    recorder.start(TIMESLICE_MS);
-    setStatus('Идёт запись → ' + fileName);
+    try {
+        recorder.start(TIMESLICE_MS);
+    } catch (err) {
+        state.recorder = null;
+        clearInterval(state.timerId);
+        state.timerId = null;
+        recFlag.hidden = true;
+        stopCanvasCapture();
+        await abortWritable();
+        releaseMic();
+        setControlsLocked(false);
+        startBtn.disabled = !state.previewStream;
+        setStatus('Не удалось начать запись: ' + describeError(err), 'error');
+        return;
+    }
+    setStatus(`Идёт запись → ${fileName} (${target.width}×${target.height}, ${selectedFps()} FPS)`);
 }
 
 function stopRecording() {
@@ -638,6 +893,7 @@ async function finalizeRecording({ fileName, startedAtWall, mimeType }) {
     clearInterval(state.timerId);
     state.timerId = null;
     recFlag.hidden = true;
+    stopCanvasCapture();
 
     try {
         await state.writeQueue;
@@ -947,7 +1203,126 @@ function renderRecords() {
     });
 }
 
+/* --------------------------- Server time ---------------------------- */
+
+function clearServerSyncErrorTimer() {
+    if (state.serverSyncErrorTimer === null) return;
+    clearTimeout(state.serverSyncErrorTimer);
+    state.serverSyncErrorTimer = null;
+}
+
+function resetServerTimeSync() {
+    clearServerSyncErrorTimer();
+    state.serverTimeOffsetMs = null;
+    // Отменяем результат незавершённой синхронизации, если она ещё идёт.
+    state.serverSyncToken += 1;
+    state.serverSyncPending = false;
+    serverTimeLabel.classList.remove('is-synced');
+    serverTimeLabel.removeAttribute('title');
+    serverTimeState.textContent = '';
+    serverTimeState.dataset.kind = '';
+}
+
+async function syncServerTime() {
+    // Во время записи синхронизация не выполняется.
+    if (state.recorder || state.serverSyncPending) return;
+
+    clearServerSyncErrorTimer();
+    const token = ++state.serverSyncToken;
+    state.serverSyncPending = true;
+    serverTimeState.textContent = 'синхронизация…';
+    serverTimeState.dataset.kind = '';
+    serverTimeLabel.classList.remove('is-synced');
+
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = setTimeout(() => controller?.abort(), SERVER_TIME_TIMEOUT_MS);
+
+    try {
+        const base = resolveServerBase();
+        const url = new URL(base.replace(/\/+$/, '') + TIME_API_PATH);
+        const sentAt = Date.now();
+        const response = await fetch(url.toString(), {
+            cache: 'no-store',
+            signal: controller?.signal,
+        });
+        const receivedAt = Date.now();
+        if (!response.ok) throw new Error('сервер ответил ' + response.status);
+
+        if (token !== state.serverSyncToken || !serverTimeCheck.checked) return;
+
+        const payload = await response.json().catch(() => null);
+        const serverNow = Number(payload?.now);
+        if (!Number.isFinite(serverNow)) throw new Error('сервер не вернул время');
+
+        // Компенсируем половину времени обмена запрос-ответ.
+        state.serverTimeOffsetMs = serverNow + (receivedAt - sentAt) / 2 - receivedAt;
+
+        const diff = state.serverTimeOffsetMs / 1000;
+        const diffSeconds = Math.round(diff);
+        const diffLabel = (diffSeconds >= 0 ? '+' : '') + diffSeconds + 'c';
+        serverTimeLabel.classList.add('is-synced');
+        serverTimeLabel.title = 'Время сервера синхронизировано. Разница с часами компьютера: ' +
+            (diff >= 0 ? '+' : '') + diff.toFixed(2) + ' с';
+        serverTimeState.textContent = 'Ok (' + diffLabel + ')';
+        serverTimeState.dataset.kind = 'ok';
+        setStatus('Время сервера получено. Разница с часами компьютера: ' +
+            (diff >= 0 ? '+' : '') + diff.toFixed(2) + ' с.', 'ok');
+    } catch (err) {
+        if (token !== state.serverSyncToken) return;
+        resetServerTimeSync();
+        serverTimeState.textContent = 'Ошибка';
+        serverTimeState.dataset.kind = 'error';
+        // Показываем «Ошибка» секунду, затем снимаем checkbox.
+        state.serverSyncErrorTimer = setTimeout(() => {
+            state.serverSyncErrorTimer = null;
+            serverTimeCheck.checked = false;
+            saveBoolPref(LS_SERVER_TIME, false);
+            updateTimeOverlay();
+        }, 1000);
+        const reason = err?.name === 'AbortError'
+            ? 'сервер не ответил за ' + Math.round(SERVER_TIME_TIMEOUT_MS / 1000) + ' с'
+            : describeError(err);
+        setStatus('Не удалось синхронизировать время с сервером: ' + reason, 'error');
+    } finally {
+        clearTimeout(timer);
+        if (token === state.serverSyncToken) {
+            state.serverSyncPending = false;
+            updateTimeOverlay();
+        }
+    }
+}
+
 /* ------------------------- Preferences ----------------------------- */
+
+function loadBoolPref(key) {
+    try {
+        return localStorage.getItem(key) === '1';
+    } catch {
+        return false;
+    }
+}
+
+function saveBoolPref(key, value) {
+    try {
+        localStorage.setItem(key, value ? '1' : '0');
+    } catch { /* ignore */ }
+}
+
+function saveStringPref(key, value) {
+    try {
+        localStorage.setItem(key, value);
+    } catch { /* ignore */ }
+}
+
+// Восстанавливаем значение select, только если оно есть в списке вариантов.
+function applySelectPref(key, select) {
+    try {
+        const saved = localStorage.getItem(key);
+        if (saved !== null && [...select.options].some((option) => option.value === saved)) {
+            select.value = saved;
+        }
+    } catch { /* ignore */ }
+}
 
 function loadPrefs() {
     try {
@@ -957,6 +1332,17 @@ function loadPrefs() {
     } catch { /* localStorage может быть недоступен */ }
     workplaceInput.value = state.workplace;
     serverInput.value = state.serverUrl;
+
+    // Параметры записи тоже запоминаем между запусками.
+    applySelectPref(LS_FPS, fpsSel);
+    applySelectPref(LS_RESOLUTION, resSel);
+    applySelectPref(LS_CODEC, codecSel);
+
+    // Состояние checkbox «Добавить дату» и «Время сервера» тоже запоминаем.
+    dateCheck.checked = loadBoolPref(LS_ADD_DATE);
+    serverTimeCheck.checked = loadBoolPref(LS_SERVER_TIME);
+    updateTimeOverlay();
+    if (serverTimeCheck.checked) void syncServerTime();
 }
 
 function saveWorkplace(value) {
@@ -971,14 +1357,24 @@ function saveServerUrl(value) {
     try {
         localStorage.setItem(LS_SERVER_URL, state.serverUrl);
     } catch { /* ignore */ }
+    // Адрес сменился — прежняя разница времени уже недействительна.
+    if (serverTimeCheck.checked) {
+        resetServerTimeSync();
+        if (!state.recorder) void syncServerTime();
+    }
     renderRecords();
 }
 
 /* ---------------------------- Codecs ------------------------------- */
 
+function codecSupported(codec) {
+    // проверяем и со звуком, и без — поддержка контейнера/кодека может отличаться
+    return Boolean(resolveMime(codec, true) || resolveMime(codec, false));
+}
+
 function updateCodecAvailability() {
     [...codecSel.options].forEach((option) => {
-        option.disabled = !MediaRecorder.isTypeSupported(`video/webm;codecs=${option.value}`);
+        option.disabled = !codecSupported(option.value);
     });
     if (codecSel.selectedOptions[0]?.disabled) {
         const first = [...codecSel.options].find((option) => !option.disabled);
@@ -1002,8 +1398,11 @@ async function init() {
         return;
     }
 
-    updateCodecAvailability();
+    // Сначала восстанавливаем сохранённые параметры, затем проверяем,
+    // какие кодеки поддерживает браузер (неподдерживаемый отключится).
     loadPrefs();
+    updateCodecAvailability();
+    updateStageAspect();
     await loadRecords();
     renderRecords();
     await restoreFolder();
@@ -1069,8 +1468,37 @@ micSel.addEventListener('change', () => {
 });
 
 resSel.addEventListener('change', () => {
+    saveStringPref(LS_RESOLUTION, resSel.value);
+    updateStageAspect();
     if (!state.recorder) void startPreview();
 });
+
+fpsSel.addEventListener('change', () => {
+    saveStringPref(LS_FPS, fpsSel.value);
+    if (!state.recorder) void startPreview();
+});
+
+codecSel.addEventListener('change', () => {
+    saveStringPref(LS_CODEC, codecSel.value);
+});
+
+dateCheck.addEventListener('change', () => {
+    saveBoolPref(LS_ADD_DATE, dateCheck.checked);
+    updateTimeOverlay();
+});
+
+serverTimeCheck.addEventListener('change', () => {
+    saveBoolPref(LS_SERVER_TIME, serverTimeCheck.checked);
+    if (!serverTimeCheck.checked) {
+        resetServerTimeSync();
+        updateTimeOverlay();
+        return;
+    }
+    void syncServerTime();
+});
+
+updateTimeOverlay();
+setInterval(updateTimeOverlay, 500);
 
 startBtn.addEventListener('click', () => {
     startRecording().catch((err) => {
@@ -1085,6 +1513,8 @@ stopBtn.addEventListener('click', stopRecording);
 window.addEventListener('beforeunload', (event) => {
     if (state.recorder) {
         event.preventDefault();
+        // Для совместимости со старыми браузерами
+        event.returnValue = true;
     }
 });
 

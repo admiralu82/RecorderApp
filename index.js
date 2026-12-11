@@ -280,6 +280,11 @@ async function handleRequest(req, res) {
             sendJson(res, 200, { ok: true, recordDir: RECORD_DIR });
             return;
         }
+        if (url.pathname === '/api/time' && req.method === 'GET') {
+            // Клиент сравнивает это время со своими часами и запоминает разницу.
+            sendJson(res, 200, { ok: true, now: Date.now(), iso: new Date().toISOString() });
+            return;
+        }
         if (url.pathname === '/api/recordings' && req.method === 'GET') {
             sendJson(res, 200, { ok: true, files: await listRecordings() });
             return;
@@ -341,6 +346,7 @@ async function main() {
     console.log('API: POST /api/recordings?workplace=<имя>&recordedAt=<iso>&durationMs=<мс>&fileName=<имя> (тело — файл)');
     console.log('     GET  /api/recordings — список сохранённых файлов');
     console.log('     GET  /api/health     — проверка доступности');
+    console.log('     GET  /api/time       — текущее время сервера (для синхронизации часов)');
 
     const shutdown = () => {
         server.close(() => {
