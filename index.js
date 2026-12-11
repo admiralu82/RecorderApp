@@ -69,6 +69,10 @@ async function reserveName(dir, base, ext) {
     throw new Error('не удалось подобрать свободное имя файла');
 }
 
+function tooLargeError() {
+    return Object.assign(new Error('файл слишком большой'), { statusCode: 413 });
+}
+
 function receiveBody(req, targetPath) {
     return new Promise((resolve, reject) => {
         const out = fs.createWriteStream(targetPath);
@@ -86,7 +90,7 @@ function receiveBody(req, targetPath) {
         req.on('data', (chunk) => {
             size += chunk.length;
             if (size > MAX_BYTES) {
-                fail(Object.assign(new Error('файл слишком большой'), { statusCode: 413 }));
+                fail(tooLargeError());
             }
         });
         req.on('aborted', () =>
@@ -103,6 +107,13 @@ function receiveBody(req, targetPath) {
 }
 
 async function handleUpload(req, res, url) {
+    // Размер известен заранее — отказываем до приёма тела, чтобы не гонять мегабайты впустую.
+    const declaredLength = Number(req.headers['content-length']);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_BYTES) {
+        res.setHeader('Connection', 'close');
+        throw tooLargeError();
+    }
+
     const workplace = url.searchParams.get('workplace') || '';
     const recordedAt = url.searchParams.get('recordedAt') || '';
     const durationMs = Number(url.searchParams.get('durationMs') || 0);
