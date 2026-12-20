@@ -78,13 +78,20 @@ function receiveBody(req, targetPath) {
         const out = fs.createWriteStream(targetPath);
         let size = 0;
         let settled = false;
+        let finished = false;
 
         const fail = (err) => {
             if (settled) return;
             settled = true;
             req.unpipe(out);
+            // Дожидаемся закрытия файлового дескриптора, чтобы вызывающий код
+            // мог безопасно удалить/переименовать файл (особенно на Windows).
+            if (out.closed) {
+                reject(err);
+                return;
+            }
+            out.once('close', () => reject(err));
             out.destroy();
-            reject(err);
         };
 
         req.on('data', (chunk) => {
@@ -95,12 +102,24 @@ function receiveBody(req, targetPath) {
         });
         req.on('aborted', () =>
             fail(Object.assign(new Error('клиент прервал передачу'), { statusCode: 400 })));
+        req.on('close', () => {
+            if (!req.complete) {
+                fail(Object.assign(new Error('клиент прервал передачу'), { statusCode: 400 }));
+            }
+        });
         req.on('error', fail);
         out.on('error', fail);
         out.on('finish', () => {
+            finished = true;
+        });
+        out.on('close', () => {
             if (settled) return;
             settled = true;
-            resolve(size);
+            if (finished) {
+                resolve(size);
+            } else {
+                reject(new Error('поток записи закрыт до завершения'));
+            }
         });
         req.pipe(out);
     });
@@ -247,9 +266,28 @@ async function serveStatic(req, res, pathname) {
 
     await new Promise((resolve, reject) => {
         const stream = fs.createReadStream(filePath);
-        stream.on('error', reject);
-        stream.on('end', resolve);
-        res.on('close', resolve);
+        const cleanup = () => {
+            stream.removeListener('error', onError);
+            stream.removeListener('end', onEnd);
+            res.removeListener('close', onClose);
+        };
+        const onError = (err) => {
+            cleanup();
+            stream.destroy();
+            reject(err);
+        };
+        const onEnd = () => {
+            cleanup();
+            resolve();
+        };
+        const onClose = () => {
+            cleanup();
+            stream.destroy();
+            resolve();
+        };
+        stream.on('error', onError);
+        stream.on('end', onEnd);
+        res.on('close', onClose);
         stream.pipe(res);
     });
     return true;

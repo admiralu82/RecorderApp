@@ -98,6 +98,7 @@ const state = {
     startedAt: 0,
     timerId: null,
     stopping: false,
+    recordingMeta: null,
     serverTimeOffsetMs: null,
     serverSyncPending: false,
     serverSyncToken: 0,
@@ -110,6 +111,13 @@ const state = {
 function setStatus(text, kind = 'info') {
     statusEl.textContent = text;
     statusEl.dataset.kind = kind;
+}
+
+// Фоновые операции (отправка, синхронизация времени) не должны перетирать
+// статус активной записи.
+function setStatusIfIdle(text, kind = 'info') {
+    if (state.recorder) return;
+    setStatus(text, kind);
 }
 
 function describeError(err) {
@@ -352,7 +360,11 @@ function fillDeviceSelect(select, devices, kind) {
         select.add(new Option(kind === 'video' ? 'Камера не найдена' : 'Микрофон не найден', ''));
     }
 
-    if (selectedId && [...select.options].some((option) => option.value === selectedId)) {
+    // Пустая строка для микрофона — это осознанный выбор «Без микрофона»,
+    // поэтому проверяем не truthy, а наличие опции с таким значением.
+    const hasSelected = selectedId !== null && selectedId !== undefined &&
+        [...select.options].some((option) => option.value === selectedId);
+    if (hasSelected) {
         select.value = selectedId;
     } else if (devices.length) {
         select.selectedIndex = 0;
@@ -547,6 +559,7 @@ function setControlsLocked(locked) {
     fpsSel.disabled = locked;
     folderBtn.disabled = locked;
     workplaceInput.disabled = locked;
+    serverInput.disabled = locked;
     dateCheck.disabled = locked;
     serverTimeCheck.disabled = locked;
     serverTimeLabel.classList.toggle('is-locked', locked);
@@ -711,22 +724,30 @@ async function abortWritable() {
 
 async function startRecording() {
     if (state.recorder) return;
-    startBtn.disabled = true;
+    // Блокируем все контролы сразу: подготовка записи содержит await'ы
+    // (права, микрофон, создание файла), во время которых настройки менять нельзя.
+    setControlsLocked(true);
+    stopBtn.disabled = true;
+
+    const unlockControls = () => {
+        setControlsLocked(false);
+        if (!state.previewStream) startBtn.disabled = true;
+    };
 
     const videoTrack = state.previewStream?.getVideoTracks()[0];
     if (!videoTrack || videoTrack.readyState !== 'live') {
-        startBtn.disabled = false;
+        unlockControls();
         setStatus('Нет видеопотока. Выберите камеру и дождитесь предпросмотра.', 'error');
         return;
     }
     if (!state.dirHandle) {
-        startBtn.disabled = false;
+        unlockControls();
         setStatus('Выберите папку для записей — файлу нужно место на диске.', 'error');
         return;
     }
     // requestPermission требует жеста пользователя, поэтому спрашиваем до остальных await
     if (!(await ensureHandlePermission(state.dirHandle, 'readwrite', { interactive: true }))) {
-        startBtn.disabled = false;
+        unlockControls();
         setStatus('Нет доступа на запись в папку «' + state.dirHandle.name + '». Выберите папку заново.', 'error');
         return;
     }
@@ -752,7 +773,7 @@ async function startRecording() {
     const mimeType = resolveMime(codecSel.value, audioTracks.length > 0);
     if (!mimeType) {
         releaseMic();
-        startBtn.disabled = false;
+        unlockControls();
         setStatus('Браузер не поддерживает кодек ' + codecSel.value.toUpperCase() +
             ' — выберите другой кодек.', 'error');
         return;
@@ -761,7 +782,7 @@ async function startRecording() {
     if (dateCheck.checked && serverTimeCheck.checked &&
         (state.serverSyncPending || !Number.isFinite(state.serverTimeOffsetMs))) {
         releaseMic();
-        startBtn.disabled = false;
+        unlockControls();
         setStatus('Время сервера ещё не синхронизировано. Включите «Время сервера» заново и дождитесь синхронизации.', 'warn');
         return;
     }
@@ -779,7 +800,7 @@ async function startRecording() {
         state.writable = await state.fileHandle.createWritable();
     } catch (err) {
         releaseMic();
-        startBtn.disabled = false;
+        unlockControls();
         setStatus('Не удалось создать файл в папке «' + state.dirHandle.name + '»: ' + describeError(err), 'error');
         return;
     }
@@ -811,7 +832,7 @@ async function startRecording() {
         } catch (err) {
             await abortWritable();
             releaseMic();
-            startBtn.disabled = false;
+            unlockControls();
             setStatus('Не удалось подготовить кадр записи: ' + describeError(err), 'error');
             return;
         }
@@ -828,7 +849,7 @@ async function startRecording() {
         stopCanvasCapture();
         await abortWritable();
         releaseMic();
-        startBtn.disabled = false;
+        unlockControls();
         setStatus('Не удалось создать рекордер (' + codecSel.value.toUpperCase() +
             ', возможно кодек не поддерживается): ' + describeError(err), 'error');
         return;
@@ -842,10 +863,12 @@ async function startRecording() {
     // recorder.mimeType — фактический тип, который выбрал браузер
     // (может отличаться регистром/профилем от запрошенного).
     const actualMime = recorder.mimeType || mimeType;
+    const meta = { fileName, startedAtWall, mimeType: actualMime };
     recorder.onstop = () => {
-        void finalizeRecording({ fileName, startedAtWall, mimeType: actualMime });
+        void finalizeRecording(meta);
     };
 
+    state.recordingMeta = meta;
     state.recorder = recorder;
     state.stopping = false;
     state.startedAt = performance.now();
@@ -860,14 +883,14 @@ async function startRecording() {
         recorder.start(TIMESLICE_MS);
     } catch (err) {
         state.recorder = null;
+        state.recordingMeta = null;
         clearInterval(state.timerId);
         state.timerId = null;
         recFlag.hidden = true;
         stopCanvasCapture();
         await abortWritable();
         releaseMic();
-        setControlsLocked(false);
-        startBtn.disabled = !state.previewStream;
+        unlockControls();
         setStatus('Не удалось начать запись: ' + describeError(err), 'error');
         return;
     }
@@ -884,12 +907,32 @@ function stopRecording() {
             recorder.stop();
         } catch (err) {
             setStatus('Не удалось остановить запись: ' + describeError(err), 'error');
+            // stop() не сработал — принудительно финализируем запись,
+            // иначе UI и state.recorder останутся заблокированными навсегда.
+            const meta = state.recordingMeta;
+            recorder.onstop = null;
+            if (meta) {
+                void finalizeRecording(meta);
+            } else {
+                state.recorder = null;
+                state.stopping = false;
+                state.recordingMeta = null;
+                clearInterval(state.timerId);
+                state.timerId = null;
+                recFlag.hidden = true;
+                stopCanvasCapture();
+                releaseMic();
+                setControlsLocked(false);
+                startBtn.disabled = !state.previewStream;
+            }
         }
     }
 }
 
 async function finalizeRecording({ fileName, startedAtWall, mimeType }) {
+    if (!state.recorder) return;
     state.recorder = null;
+    state.recordingMeta = null;
     clearInterval(state.timerId);
     state.timerId = null;
     recFlag.hidden = true;
@@ -949,7 +992,7 @@ async function finalizeRecording({ fileName, startedAtWall, mimeType }) {
     renderRecords();
 
     const target = state.serverUrl.trim();
-    setStatus(`Сохранено: ${fileName} · ${formatDuration(durationMs)} · ${formatSize(size)}` +
+    setStatusIfIdle(`Сохранено: ${fileName} · ${formatDuration(durationMs)} · ${formatSize(size)}` +
         (target ? '. Отправляю на ' + target : '. Адрес сервера не задан — файл не отправлен.'),
         target ? 'info' : 'warn');
 
@@ -1082,13 +1125,13 @@ async function uploadRecordToServer(record, { interactive = false } = {}) {
         try {
             shownTarget = resolveServerBase();
         } catch { /* оставляем введённый адрес */ }
-        setStatus(`Отправлено: ${record.fileName} → ${shownTarget}`, 'ok');
+        setStatusIfIdle(`Отправлено: ${record.fileName} → ${shownTarget}`, 'ok');
     } catch (err) {
         record.status = 'error';
         record.error = describeError(err);
         await saveRecord(record);
         renderRecords();
-        setStatus(`Не удалось отправить ${record.fileName}: ${record.error}`, 'error');
+        setStatusIfIdle(`Не удалось отправить ${record.fileName}: ${record.error}`, 'error');
     }
 }
 
@@ -1265,7 +1308,7 @@ async function syncServerTime() {
             (diff >= 0 ? '+' : '') + diff.toFixed(2) + ' с';
         serverTimeState.textContent = 'Ok (' + diffLabel + ')';
         serverTimeState.dataset.kind = 'ok';
-        setStatus('Время сервера получено. Разница с часами компьютера: ' +
+        setStatusIfIdle('Время сервера получено. Разница с часами компьютера: ' +
             (diff >= 0 ? '+' : '') + diff.toFixed(2) + ' с.', 'ok');
     } catch (err) {
         if (token !== state.serverSyncToken) return;
@@ -1282,7 +1325,7 @@ async function syncServerTime() {
         const reason = err?.name === 'AbortError'
             ? 'сервер не ответил за ' + Math.round(SERVER_TIME_TIMEOUT_MS / 1000) + ' с'
             : describeError(err);
-        setStatus('Не удалось синхронизировать время с сервером: ' + reason, 'error');
+        setStatusIfIdle('Не удалось синхронизировать время с сервером: ' + reason, 'error');
     } finally {
         clearTimeout(timer);
         if (token === state.serverSyncToken) {
